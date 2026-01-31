@@ -1,0 +1,167 @@
+version: '3.8'
+
+services:
+  # --- Tier 1: Edge Layer ---
+  traefik:
+    image: focker.ir/traefik:v2.10
+    command:
+      - "--providers.docker.swarmmode=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+    ports:
+      - "80:80"
+      - "8080:8080" # Traefik Dashboard
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [traefik-public]
+    deploy:
+      placement:
+        constraints: [node.role == manager]
+      replicas: 1
+
+  # --- Tier 2: Application Layer ---
+  api-gateway:
+    image: 192.168.80.133:5000/shopstream/api-gateway:1.0.0
+    networks: [traefik-public, backend, data]
+    deploy:
+      replicas: 2
+      labels:
+        - "traefik.enable=true"
+        - "traefik.http.routers.api-gateway.rule=PathPrefix(`/api`)"
+        - "traefik.http.services.api-gateway.loadbalancer.server.port=3000"
+
+  frontend:
+    image: 192.168.80.133:5000/shopstream/frontend:1.0.0
+    networks: [traefik-public]
+    deploy:
+      replicas: 2
+      labels:
+        - "traefik.enable=true"
+        - "traefik.http.routers.frontend.rule=PathPrefix(`/`)"
+        - "traefik.http.services.frontend.loadbalancer.server.port=80"
+
+  auth-service:
+    image: 192.168.80.133:5000/shopstream/auth-service:1.0.0
+    networks: [backend, data]
+    environment:
+      DB_HOST: mariadb
+      DB_NAME: shopstream
+      DB_USER: appuser
+      DB_PASSWORD: kUd7q3TlCWbQPUFFVcsAWMbW
+      JWT_SECRET_FILE: /run/secrets/jwt_secret
+      REDIS_HOST: redis
+    secrets: [jwt_secret]
+    deploy:
+      replicas: 1
+
+  product-service:
+    image: 192.168.80.133:5000/shopstream/product-service:1.0.0
+    networks: [backend, data]
+    environment:
+      DB_HOST: mariadb
+      DB_PASSWORD: kUd7q3TlCWbQPUFFVcsAWMbW
+      ELASTICSEARCH_HOST: elasticsearch
+    deploy:
+      replicas: 1
+
+  order-service:
+    image: 192.168.80.133:5000/shopstream/order-service:1.0.0
+    networks: [backend, data]
+    environment:
+      DB_HOST: mariadb
+      DB_PASSWORD: kUd7q3TlCWbQPUFFVcsAWMbW
+      RABBITMQ_HOST: rabbitmq
+    deploy:
+      replicas: 1
+
+  notification-service:
+    image: 192.168.80.133:5000/shopstream/notification-service:1.0.0
+    networks: [backend, data]
+    deploy:
+      replicas: 1
+
+  # --- Tier 3: Data Layer ---
+  mariadb:
+    image: focker.ir/mariadb:10.11
+    networks: [data]
+    environment:
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/db_root_password
+      MARIADB_DATABASE: shopstream
+      MARIADB_USER: appuser
+      MARIADB_PASSWORD: kUd7q3TlCWbQPUFFVcsAWMbW
+    volumes: [mariadb-datav2:/var/lib/mysql]
+    secrets: [db_root_password]
+    configs:
+      - source: mariadb_init
+        target: /docker-entrypoint-initdb.d/init.sql
+    deploy:
+      placement:
+        constraints: [node.labels.db == true]
+
+  redis:
+    image: focker.ir/redis:7-alpine
+    networks: [data]
+    volumes: [redis-data:/data]
+    deploy:
+      placement:
+        constraints: [node.labels.db == true]
+
+  rabbitmq:
+    image: focker.ir/rabbitmq:3-management
+    networks: [data]
+    deploy:
+      placement:
+        constraints: [node.labels.db == true]
+
+  elasticsearch:
+    image: focker.ir/elasticsearch:8.11.0
+    networks: [data]
+    environment: [discovery.type=single-node, xpack.security.enabled=false]
+    deploy:
+      placement:
+        constraints: [node.labels.db == true]
+
+  minio:
+    image: focker.ir/minio/minio:latest
+    command: server /data --console-address ":9001"
+    networks: [data]
+    volumes: [minio-data:/data]
+    deploy:
+      placement:
+        constraints: [node.labels.db == true]
+
+  # # --- Tier 4: Observability Layer ---
+  # prometheus:
+  #   image: focker.ir/prom/prometheus:latest
+  #   networks: [backend]
+  #   deploy:
+  #     replicas: 1
+
+  # grafana:
+  #   image: focker.ir/grafana/grafana:latest
+  #   networks: [backend]
+  #   deploy:
+  #     replicas: 1
+
+  # node-exporter:
+  #   image: focker.ir/prom/node-exporter:latest
+  #   networks: [backend]
+  #   deploy:
+  #     mode: global
+
+networks:
+  traefik-public: { external: true }
+  backend: { external: true }
+  data: { external: true }
+
+secrets:
+  db_root_password: { external: true }
+  jwt_secret: { external: true }
+
+configs:
+  mariadb_init: { external: true }
+
+volumes:
+  mariadb-datav2: { driver: local }
+  redis-data: { driver: local }
+  minio-data: { driver: local }
